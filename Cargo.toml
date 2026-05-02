@@ -27,3 +27,4 @@ mime-type = "application/x-sas-xpt"
 opt-level = 3
 lto = true
 codegen-units = 1
+panic = 'abort'

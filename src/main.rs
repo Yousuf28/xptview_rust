@@ -22,16 +22,18 @@ fn main() -> eframe::Result<()> {
         "XPT Viewer Pro",
         options,
         Box::new(|cc| {
-            let mut app = XptViewer::new(cc.egui_ctx.clone());
+            let app = XptViewer::new(cc.egui_ctx.clone());
+            
+            // Start loading CLI argument immediately if present
             if let Some(path) = initial_file {
                 app.load_file_async(path);
             }
+            
             Ok(Box::new(app))
         }),
     )
 }
 
-/// The state shared between the UI thread and the Background Loading thread
 struct DataState {
     dataset: Option<Dataset>,
     headers: Vec<String>,
@@ -59,19 +61,23 @@ impl XptViewer {
         }
     }
 
-    /// Spawns a background thread to parse the 1GB file without freezing the UI
     fn load_file_async(&self, path: String) {
         let state_lock = Arc::clone(&self.state);
-        let ctx_clone = self.ctx.clone();
+            let ctx_clone = self.ctx.clone();
         
+        // --- STEP 1: BLOCKING UPDATE ---
+        // We lock and set is_loading = true BEFORE spawning the thread.
+        // This prevents the UI from "missing" the loading state for small files.
         {
             let mut state = state_lock.lock().unwrap();
             state.is_loading = true;
+            state.dataset = None; 
             state.filename = path.clone();
         }
 
+        // --- STEP 2: BACKGROUND WORKER ---
         thread::spawn(move || {
-            // Heavy I/O and Parsing happens here
+            // Heavy parsing (Xpt::read) happens here
             if let Ok(ds) = Xpt::read(&path) {
                 let mut state = state_lock.lock().unwrap();
                 state.headers = ds.column_names().map(|s| s.to_string()).collect();
@@ -79,17 +85,16 @@ impl XptViewer {
                 state.dataset = Some(ds);
                 state.is_loading = false;
                 
-                // Wake up the UI thread to show the data
+                // Wake up the UI thread
                 ctx_clone.request_repaint();
             } else {
                 let mut state = state_lock.lock().unwrap();
                 state.is_loading = false;
-                state.filename = "Error: Could not read file".to_string();
+                state.filename = format!("Error: Could not load {}", path);
             }
         });
     }
 
-    /// Helper to fetch cell data on-the-fly for the Virtual Table
     fn get_cell_val(state: &DataState, row: usize, col: usize) -> String {
         let Some(ds) = &state.dataset else { return String::new() };
         let Some(column) = ds.columns().get(col) else { return String::new() };
@@ -105,25 +110,25 @@ impl XptViewer {
 
 impl eframe::App for XptViewer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Handle Drag & Drop
-        ui.input(|i| {
-            if let Some(file) = i.raw.dropped_files.first() {
-                if let Some(path) = &file.path {
-                    self.load_file_async(path.display().to_string());
-                }
+        // Drag-and-Drop detection
+        let dropped_file = ui.input(|i| i.raw.dropped_files.first().cloned());
+        if let Some(file) = dropped_file {
+            if let Some(path) = &file.path {
+                self.load_file_async(path.display().to_string());
             }
-        });
+        }
 
         let state = self.state.lock().unwrap();
 
         ui.vertical(|ui| {
-            // Header Area
+            // Toolbar / Status Bar
             ui.horizontal(|ui| {
-                ui.heading("📊 XPT Pro");
+                ui.heading("📊 XPT Viewer");
                 ui.separator();
+                
                 if state.is_loading {
                     ui.spinner();
-                    ui.label(egui::RichText::new("Parsing 1GB Dataset...").color(egui::Color32::KHAKI));
+                    ui.label(egui::RichText::new("Processing...").color(egui::Color32::KHAKI));
                 } else {
                     ui.label(format!("{}: {} rows", state.filename, state.row_count));
                 }
@@ -131,12 +136,16 @@ impl eframe::App for XptViewer {
 
             ui.add_space(10.0);
 
-            // Table Area
-            if state.dataset.is_none() && !state.is_loading {
+            // Conditional Rendering
+            if state.is_loading {
                 ui.centered_and_justified(|ui| {
-                    ui.label("Drag an .xpt file here to begin.");
+                    ui.label("Parsing data, please wait...");
                 });
-            } else if let Some(_) = &state.dataset {
+            } else if state.dataset.is_none() {
+                ui.centered_and_justified(|ui| {
+                    ui.label("Drag an .xpt file here or use terminal:\n\n./xpt_viewer file.xpt");
+                });
+            } else {
                 let text_height = 18.0;
 
                 TableBuilder::new(ui)
@@ -151,7 +160,7 @@ impl eframe::App for XptViewer {
                         }
                     })
                     .body(|body| {
-                        // VIRTUAL TABLE: Only renders rows visible on your M1 Mac's screen
+                        // Virtual scrolling ensures 2M rows don't crash the app
                         body.rows(text_height, state.row_count, |mut row| {
                             let row_idx = row.index();
                             for col_idx in 0..state.headers.len() {
