@@ -1,0 +1,29 @@
+[package]
+name = "xpt_viewer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.27" 
+egui_extras = { version = "0.27"}
+xportrs = "0.0.8"
+
+[package.metadata.packager]
+product-name = "XPT Viewer"
+identifier = "com.yousuf.xptviewer"
+version = "0.1.0"
+authors = ["Md Yousuf Ali"]
+description = "Fast XPT File Viewer"
+formats = ["dmg"] 
+
+[[package.metadata.packager.file-associations]]
+extensions = ["xpt"]
+name = "SAS Transport File"
+role = "viewer"
+# This MIME type is the "secret sauce" for macOS recognition
+mime-type = "application/x-sas-xpt"
+[package.metadata.packager.macos]
+# This manually injects the requirement into the Info.plist
+info-plist-path = "Info.plist"
+
+
