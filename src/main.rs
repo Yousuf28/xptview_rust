@@ -4,6 +4,8 @@ use eframe::egui;
 use egui_extras::{Column as TableColumn, TableBuilder};
 use xportrs::{Xpt, ColumnData, Dataset};
 use std::env;
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = env::args().collect();
@@ -11,53 +13,85 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 700.0]),
+            .with_inner_size([1100.0, 700.0])
+            .with_title("XPT Viewer Pro"),
         ..Default::default()
     };
     
     eframe::run_native(
         "XPT Viewer Pro",
         options,
-        Box::new(|_cc| {
-            let mut app = XptViewer::default();
+        Box::new(|cc| {
+            let mut app = XptViewer::new(cc.egui_ctx.clone());
             if let Some(path) = initial_file {
-                app.load_file(&path);
+                app.load_file_async(path);
             }
             Ok(Box::new(app))
         }),
     )
 }
 
-struct XptViewer {
+/// The state shared between the UI thread and the Background Loading thread
+struct DataState {
     dataset: Option<Dataset>,
     headers: Vec<String>,
     filename: String,
     row_count: usize,
+    is_loading: bool,
 }
 
-impl Default for XptViewer {
-    fn default() -> Self {
-        Self {
-            dataset: None,
-            headers: Vec::new(),
-            filename: "No file loaded".to_string(),
-            row_count: 0,
-        }
-    }
+struct XptViewer {
+    state: Arc<Mutex<DataState>>,
+    ctx: egui::Context,
 }
 
 impl XptViewer {
-    fn load_file(&mut self, path: &str) {
-        if let Ok(ds) = Xpt::read(path) {
-            self.filename = path.to_string();
-            self.headers = ds.column_names().map(|s| s.to_string()).collect();
-            self.row_count = ds.nrows();
-            self.dataset = Some(ds);
+    fn new(ctx: egui::Context) -> Self {
+        Self {
+            ctx,
+            state: Arc::new(Mutex::new(DataState {
+                dataset: None,
+                headers: Vec::new(),
+                filename: "No file loaded".to_string(),
+                row_count: 0,
+                is_loading: false,
+            })),
         }
     }
 
-    fn get_cell_content(&self, row: usize, col: usize) -> String {
-        let Some(ds) = &self.dataset else { return String::new() };
+    /// Spawns a background thread to parse the 1GB file without freezing the UI
+    fn load_file_async(&self, path: String) {
+        let state_lock = Arc::clone(&self.state);
+        let ctx_clone = self.ctx.clone();
+        
+        {
+            let mut state = state_lock.lock().unwrap();
+            state.is_loading = true;
+            state.filename = path.clone();
+        }
+
+        thread::spawn(move || {
+            // Heavy I/O and Parsing happens here
+            if let Ok(ds) = Xpt::read(&path) {
+                let mut state = state_lock.lock().unwrap();
+                state.headers = ds.column_names().map(|s| s.to_string()).collect();
+                state.row_count = ds.nrows();
+                state.dataset = Some(ds);
+                state.is_loading = false;
+                
+                // Wake up the UI thread to show the data
+                ctx_clone.request_repaint();
+            } else {
+                let mut state = state_lock.lock().unwrap();
+                state.is_loading = false;
+                state.filename = "Error: Could not read file".to_string();
+            }
+        });
+    }
+
+    /// Helper to fetch cell data on-the-fly for the Virtual Table
+    fn get_cell_val(state: &DataState, row: usize, col: usize) -> String {
+        let Some(ds) = &state.dataset else { return String::new() };
         let Some(column) = ds.columns().get(col) else { return String::new() };
 
         match column.data() {
@@ -70,52 +104,59 @@ impl XptViewer {
 }
 
 impl eframe::App for XptViewer {
-    // The compiler was asking for this specific signature
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Access input directly from the ui
+        // Handle Drag & Drop
         ui.input(|i| {
-            if !i.raw.dropped_files.is_empty() {
-                if let Some(file) = i.raw.dropped_files.first() {
-                    if let Some(path) = &file.path {
-                        self.load_file(&path.display().to_string());
-                    }
+            if let Some(file) = i.raw.dropped_files.first() {
+                if let Some(path) = &file.path {
+                    self.load_file_async(path.display().to_string());
                 }
             }
         });
 
+        let state = self.state.lock().unwrap();
+
         ui.vertical(|ui| {
+            // Header Area
             ui.horizontal(|ui| {
-                ui.heading("⚡ XPT Viewer Pro");
+                ui.heading("📊 XPT Pro");
                 ui.separator();
-                ui.label(format!("{}: {} rows", self.filename, self.row_count));
+                if state.is_loading {
+                    ui.spinner();
+                    ui.label(egui::RichText::new("Parsing 1GB Dataset...").color(egui::Color32::KHAKI));
+                } else {
+                    ui.label(format!("{}: {} rows", state.filename, state.row_count));
+                }
             });
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
-            if self.dataset.is_none() {
+            // Table Area
+            if state.dataset.is_none() && !state.is_loading {
                 ui.centered_and_justified(|ui| {
-                    ui.label("Drag an .xpt file here or launch via terminal.");
+                    ui.label("Drag an .xpt file here to begin.");
                 });
-            } else {
-                let text_height = 18.0; 
+            } else if let Some(_) = &state.dataset {
+                let text_height = 18.0;
 
                 TableBuilder::new(ui)
                     .striped(true)
                     .resizable(true)
-                    .columns(TableColumn::initial(130.0).at_least(80.0).resizable(true), self.headers.len())
+                    .columns(TableColumn::initial(140.0).at_least(80.0).resizable(true), state.headers.len())
                     .header(28.0, |mut header| {
-                        for h in &self.headers {
+                        for h in &state.headers {
                             header.col(|ui| {
                                 ui.strong(h);
                             });
                         }
                     })
                     .body(|body| {
-                        body.rows(text_height, self.row_count, |mut row| {
+                        // VIRTUAL TABLE: Only renders rows visible on your M1 Mac's screen
+                        body.rows(text_height, state.row_count, |mut row| {
                             let row_idx = row.index();
-                            for col_idx in 0..self.headers.len() {
+                            for col_idx in 0..state.headers.len() {
                                 row.col(|ui| {
-                                    ui.label(self.get_cell_content(row_idx, col_idx));
+                                    ui.label(Self::get_cell_val(&state, row_idx, col_idx));
                                 });
                             }
                         });
