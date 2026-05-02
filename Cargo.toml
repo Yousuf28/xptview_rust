@@ -4,8 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-eframe = "0.27" 
-egui_extras = { version = "0.27"}
+# Bumped to 0.34
+eframe = "0.34" 
+egui_extras = { version = "0.34" }
 xportrs = "0.0.8"
 
 [package.metadata.packager]
@@ -20,10 +21,4 @@ formats = ["dmg"]
 extensions = ["xpt"]
 name = "SAS Transport File"
 role = "viewer"
-# This MIME type is the "secret sauce" for macOS recognition
 mime-type = "application/x-sas-xpt"
-[package.metadata.packager.macos]
-# This manually injects the requirement into the Info.plist
-info-plist-path = "Info.plist"
-
-
