@@ -6,7 +6,8 @@ use xportrs::{Xpt, ColumnData, Dataset};
 use std::{env, sync::{Arc, Mutex}, thread};
 
 fn main() -> eframe::Result<()> {
-    let initial_file = env::args().nth(1); // Cleaner way to get 1st arg
+    // Get terminal argument for direct file opening
+    let initial_file = env::args().nth(1);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -55,10 +56,12 @@ impl XptViewer {
         }
     }
 
+    /// Background loader to keep the UI responsive for 1GB+ files
     fn load_file_async(&self, path: String) {
         let state_lock = Arc::clone(&self.state);
         let ctx_clone = self.ctx.clone();
         
+        // Update state to loading immediately
         {
             let mut state = state_lock.lock().unwrap();
             state.is_loading = true;
@@ -82,8 +85,11 @@ impl XptViewer {
         });
     }
 
+    /// Optimized cell data fetcher for the Virtual Table
     fn get_cell_val(state: &DataState, row: usize, col: usize) -> String {
-        let Some(column) = state.dataset.as_ref().and_then(|ds| ds.columns().get(col)) else { return "".into() };
+        let Some(column) = state.dataset.as_ref().and_then(|ds| ds.columns().get(col)) else { 
+            return String::new(); 
+        };
 
         match column.data() {
             ColumnData::String(v) => v.get(row).and_then(|o| o.as_ref()).cloned().unwrap_or_default(),
@@ -96,7 +102,7 @@ impl XptViewer {
 
 impl eframe::App for XptViewer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Simplified file drop detection
+        // File drop handler
         if let Some(file) = ui.input(|i| i.raw.dropped_files.first().cloned()) {
             if let Some(path) = file.path {
                 self.load_file_async(path.display().to_string());
@@ -106,41 +112,55 @@ impl eframe::App for XptViewer {
         let state = self.state.lock().unwrap();
 
         ui.vertical(|ui| {
+            // Header Section
             ui.horizontal(|ui| {
                 ui.heading("📊 XPT Viewer");
                 ui.separator();
                 if state.is_loading {
                     ui.spinner();
-                    ui.label("Processing...");
+                    ui.label("Processing 1GB Dataset...");
                 } else {
                     ui.label(format!("{}: {} rows", state.filename, state.row_count));
                 }
             });
 
-            ui.add_space(10.0);
+            ui.add_space(8.0);
 
+            // Body Section
             if state.is_loading {
                 ui.centered_and_justified(|ui| ui.label("Parsing data, please wait..."));
             } else if state.dataset.is_none() {
-                ui.centered_and_justified(|ui| ui.label("Drag .xpt here or use terminal:\n\n./xpt_viewer file.xpt"));
+                ui.centered_and_justified(|ui| {
+                    ui.label("Drag an .xpt file here or use terminal:\n\n./xpt_viewer data.xpt");
+                });
             } else {
-                // Final clean render loop
-                TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .columns(TableColumn::initial(140.0).at_least(80.0), state.headers.len())
-                    .header(28.0, |mut header| {
-                        for h in &state.headers {
-                            header.col(|ui| { ui.strong(h); });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(18.0, state.row_count, |mut row| {
-                            let idx = row.index();
-                            for col in 0..state.headers.len() {
-                                row.col(|ui| { ui.label(Self::get_cell_val(&state, idx, col)); });
-                            }
-                        });
+                // FIXED: Horizontal ScrollArea added to support many columns
+                egui::ScrollArea::horizontal()
+                    .auto_shrink([false; 2]) 
+                    .show(ui, |ui| {
+                        TableBuilder::new(ui)
+                            .striped(true)
+                            .resizable(true)
+                            .columns(
+                                TableColumn::initial(140.0).at_least(80.0).resizable(true), 
+                                state.headers.len()
+                            )
+                            .header(28.0, |mut header| {
+                                for h in &state.headers {
+                                    header.col(|ui| { ui.strong(h); });
+                                }
+                            })
+                            .body(|body| {
+                                // Virtual Rows: Only renders what you see on screen
+                                body.rows(18.0, state.row_count, |mut row| {
+                                    let idx = row.index();
+                                    for col in 0..state.headers.len() {
+                                        row.col(|ui| { 
+                                            ui.label(Self::get_cell_val(&state, idx, col)); 
+                                        });
+                                    }
+                                });
+                            });
                     });
             }
         });
